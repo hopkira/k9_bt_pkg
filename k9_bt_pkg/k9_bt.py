@@ -111,6 +111,17 @@ except ModuleNotFoundError:
         ContinueChessSetup,
     )
 
+try:
+    from k9_bt_pkg.follow_behaviours import (
+        FollowMeManager,
+        FollowVoiceCommand,
+    )
+except ModuleNotFoundError:
+    from follow_behaviours import (
+        FollowMeManager,
+        FollowVoiceCommand,
+    )
+
 # ---------------------------------------------------------------------------
 # Small blackboard helpers
 # ---------------------------------------------------------------------------
@@ -3871,6 +3882,25 @@ def create_dialogue_manager(
             ClearConversationTurn(),
         ]
     )
+    # Follow-me voice commands are one-shot interrupts of the normal
+    # conversation. The parallel FollowMeManager consumes FOLLOW_COMMAND and
+    # owns the heel/state outputs; this branch acknowledges the command in
+    # K9's normal priority speech path.
+    follow_voice = py_trees.composites.Sequence(
+        name="Follow Voice Command",
+        memory=True,
+    )
+    follow_voice.add_children(
+        [
+            FollowVoiceCommand(node=node),
+            SpeakPendingResponse(
+                node=node,
+                name="Speak Follow Acknowledgement",
+            ),
+            ClearConversationTurn(),
+        ]
+    )
+
     # Final guard for any recognised executive intent not handled above.
     # Do not wait for an LLM response that the conversation node will never
     # publish for those intents.
@@ -3898,6 +3928,7 @@ def create_dialogue_manager(
             face_enrolment,
             play_chess,
             chess_setup_answer,
+            follow_voice,
             general_conversation,
             unimplemented_intent,
         ]
@@ -4100,6 +4131,13 @@ def create_expression_manager(
         node
     )
 
+
+def create_follow_manager(
+    node: Node,
+) -> py_trees.behaviour.Behaviour:
+    return FollowMeManager(node)
+
+
 def create_tree(node: Node) -> py_trees.behaviour.Behaviour:
     """Construct the complete K9 hierarchy."""
 
@@ -4120,6 +4158,7 @@ def create_tree(node: Node) -> py_trees.behaviour.Behaviour:
             create_dialogue_manager(node),
             create_chess_manager(node),
             create_expression_manager(node),
+            create_follow_manager(node),
         ]
     )
 

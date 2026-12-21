@@ -13,6 +13,11 @@ from typing import Any
 
 import py_trees
 
+try:
+    from .follow_logic import FollowState
+except ImportError:  # direct execution from the source directory
+    from follow_logic import FollowState
+
 
 class SystemMode:
     NORMAL = "NORMAL"
@@ -48,6 +53,11 @@ class Intent:
     PLAY_CHESS = "PLAY_CHESS"
     CHESS_SETUP_ANSWER = "CHESS_SETUP_ANSWER"
     GENERAL_CONVERSATION = "GENERAL_CONVERSATION"
+    FOLLOW_ME = "FOLLOW_ME"
+    COME_HERE = "COME_HERE"
+    STAY = "STAY"
+    TURN_ABOUT = "TURN_ABOUT"
+    SHOW_OFF = "SHOW_OFF"
 
 
 class SpeechState:
@@ -154,6 +164,26 @@ class BlackboardKey:
     DIALOGUE_CONVERSATION_ACTIVE = "dialogue/conversation_active"
     DIALOGUE_STOP_LISTENING_REQUESTED = "dialogue/stop_listening_requested"
     DIALOGUE_ERROR = "dialogue/error"
+
+    # Follow-me target, heel pose and executive state
+    FOLLOW_STATE = "follow/state"
+    FOLLOW_COMMAND = "follow/command"
+    FOLLOW_LAST_EVENT = "follow/last_event"
+    FOLLOW_LAST_EVENT_ID = "follow/last_event_id"
+    FOLLOW_TARGET_AVAILABLE = "follow/target/available"
+    FOLLOW_TARGET_X = "follow/target/x"
+    FOLLOW_TARGET_Y = "follow/target/y"
+    FOLLOW_TARGET_YAW = "follow/target/yaw"
+    FOLLOW_TARGET_AGE_S = "follow/target/age_s"
+    FOLLOW_TARGET_SPEED_MPS = "follow/target/speed_mps"
+    FOLLOW_HEEL_X = "follow/heel/x"
+    FOLLOW_HEEL_Y = "follow/heel/y"
+    FOLLOW_HEEL_YAW = "follow/heel/yaw"
+    FOLLOW_HEEL_DISTANCE_M = "follow/heel_distance_m"
+    FOLLOW_TURN_ABOUT_ACTIVE = "follow/turn_about_active"
+    FOLLOW_SPEECH_TEXT = "follow/speech_text"
+    FOLLOW_SPEECH_ID = "follow/speech_id"
+    FOLLOW_ERROR = "follow/error"
 
     # Speech action state
     SPEECH_STATE = "speech/state"
@@ -502,6 +532,116 @@ K9_BLACKBOARD_FIELDS: tuple[BlackboardField, ...] = (
         str,
         "",
         "Most recent dialogue or LLM error.",
+    ),
+
+    # Follow-me
+    BlackboardField(
+        BlackboardKey.FOLLOW_STATE,
+        str,
+        FollowState.IDLE,
+        "Current follow-me executive state.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_COMMAND,
+        str,
+        "",
+        "One-shot follow-me command from the dialogue manager.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_LAST_EVENT,
+        str,
+        "",
+        "Most recent follow-me state-machine event.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_LAST_EVENT_ID,
+        int,
+        0,
+        "Monotonic counter for follow-me events.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TARGET_AVAILABLE,
+        bool,
+        False,
+        "Whether the target pose is fresh enough to follow.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TARGET_X,
+        float,
+        0.0,
+        "Target x in odom (metres).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TARGET_Y,
+        float,
+        0.0,
+        "Target y in odom (metres).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TARGET_YAW,
+        float,
+        0.0,
+        "Target heading in odom (radians).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TARGET_AGE_S,
+        float,
+        999.0,
+        "Age of the most recent target pose (seconds).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TARGET_SPEED_MPS,
+        float,
+        0.0,
+        "Estimated target speed from successive target poses.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_HEEL_X,
+        float,
+        0.0,
+        "Requested right-hand heel x in odom (metres).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_HEEL_Y,
+        float,
+        0.0,
+        "Requested right-hand heel y in odom (metres).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_HEEL_YAW,
+        float,
+        0.0,
+        "Requested heel heading in odom (radians).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_HEEL_DISTANCE_M,
+        float,
+        999.0,
+        "Distance from K9 to the current heel pose (metres).",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TURN_ABOUT_ACTIVE,
+        bool,
+        False,
+        "True while the turn-about action is in progress.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_SPEECH_TEXT,
+        str,
+        "",
+        "Most recent follow-me fault/cry speech request.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_SPEECH_ID,
+        int,
+        0,
+        "Monotonic counter for follow-me speech requests.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_ERROR,
+        str,
+        "",
+        "Most recent follow-me error.",
     ),
 
     # Speech

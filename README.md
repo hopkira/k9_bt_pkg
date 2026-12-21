@@ -221,3 +221,39 @@ self.blackboard.register_key(
 
 Avoid hard-coded strings outside `k9_blackboard.py`. This makes misspelled keys
 less likely and keeps the watcher output stable while the implementation grows.
+
+
+## Follow-me executive first steps
+
+The executive now has a first follow-me branch ready for simulation testing:
+
+- `k9_bt_pkg/follow_logic.py` — pure heel-pose geometry and the deterministic
+  `FOLLOW_ME` / `COME_HERE` / `STAY` / `TURN_ABOUT` state machine
+  (`IDLE`, `ACQUIRE`, `COME_TO_HEEL`, `HEEL_HOLD`, `FOLLOW`, `TARGET_LOST`,
+  `TURN_ABOUT`, `STAY`, `ERROR`), with offline unit tests.
+- `k9_bt_pkg/follow_behaviours.py` — `FollowVoiceCommand` routes the existing
+  classifier intents into K9 acknowledgement speech; `FollowMeManager` consumes
+  `/k9/follow/target_pose` and `/odom`, publishes the right-hand heel request on
+  `/k9/follow/heel_goal`, reports `/k9/follow/state`, and runs the Nav2 `/spin`
+  action for a 180 degree turn-about.
+- The manager requests deterministic in-character speech on `/voice/speak` for
+  target acquisition timeout and lost-target cries. It does not publish wheel
+  velocity commands itself; the heel goal and safety-gated follow controller
+  remain separate.
+
+Useful checks while commissioning in simulation:
+
+```bash
+py-trees-blackboard-watcher \
+  /k9/follow/state /k9/follow/target/available \
+  /k9/follow/heel/x /k9/follow/heel/y \
+  /k9/follow/last_event /k9/follow/error
+
+ros2 topic echo /k9/follow/state
+ros2 topic echo /k9/follow/heel_goal --once
+```
+
+The first simulation target provider is
+`k9_nav_tuning/tools/follow_target_sim.py`. The next steps are to connect the
+heel goal to a safe follow controller and replace the ground-truth target with
+the fused UWB/LD06/OAK-D tracker.
