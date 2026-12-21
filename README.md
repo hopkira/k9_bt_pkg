@@ -228,14 +228,27 @@ less likely and keeps the watcher output stable while the implementation grows.
 The executive now has a first follow-me branch ready for simulation testing:
 
 - `k9_bt_pkg/follow_logic.py` — pure heel-pose geometry and the deterministic
-  `FOLLOW_ME` / `COME_HERE` / `STAY` / `TURN_ABOUT` state machine
-  (`IDLE`, `ACQUIRE`, `COME_TO_HEEL`, `HEEL_HOLD`, `FOLLOW`, `TARGET_LOST`,
-  `TURN_ABOUT`, `STAY`, `ERROR`), with offline unit tests.
+  `FOLLOW_ME` / `COME_HERE` / `STAY` / `TURN_ABOUT` / `TURN_LEFT` /
+  `TURN_RIGHT` state machine (`IDLE`, `ACQUIRE`, `COME_TO_HEEL`, `HEEL_HOLD`,
+  `FOLLOW`, `TARGET_LOST`, `TURN_ABOUT`, `TURN_LEFT_PIVOT`,
+  `TURN_RIGHT_PIVOT`, `TURN_LEFT_ARC`, `TURN_RIGHT_ARC`, `STAY`, `ERROR`),
+  with offline unit tests.
 - `k9_bt_pkg/follow_behaviours.py` — `FollowVoiceCommand` routes the existing
   classifier intents into K9 acknowledgement speech; `FollowMeManager` consumes
   `/k9/follow/target_pose` and `/odom`, publishes the right-hand heel request on
   `/k9/follow/heel_goal`, reports `/k9/follow/state`, and runs the Nav2 `/spin`
-  action for a 180 degree turn-about.
+  action for `TURN_ABOUT` (`π`), stationary `TURN_LEFT` (`+π/2`) and stationary
+  `TURN_RIGHT` (`-π/2`).
+- The same `TURN_LEFT`/`TURN_RIGHT` intent is state-dependent. While following
+  at heel with a fresh target, it enters `TURN_LEFT_ARC` / `TURN_RIGHT_ARC`
+  instead of spinning: left is a forward quarter-circle around the target, and
+  right is a reverse clockwise quarter-circle that keeps K9 facing the same
+  way as the target. `follow_controller` drives these arcs from the live target
+  pose and reports progress on `/k9/follow/turn_status`; `FollowMeManager`
+  resumes the previous follow state when the arc completes. The blackboard
+  exposes `follow/turn_active`, `follow/turn_mode` and
+  `follow/turn_direction`. Collision Monitor and the drive safety gate remain
+  in the command path throughout.
 - The manager requests deterministic in-character speech on `/voice/speak` for
   target acquisition timeout and lost-target cries. It does not publish wheel
   velocity commands itself; the heel goal and safety-gated follow controller

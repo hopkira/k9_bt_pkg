@@ -57,6 +57,8 @@ class Intent:
     COME_HERE = "COME_HERE"
     STAY = "STAY"
     TURN_ABOUT = "TURN_ABOUT"
+    TURN_LEFT = "TURN_LEFT"
+    TURN_RIGHT = "TURN_RIGHT"
     SHOW_OFF = "SHOW_OFF"
 
 
@@ -181,6 +183,9 @@ class BlackboardKey:
     FOLLOW_HEEL_YAW = "follow/heel/yaw"
     FOLLOW_HEEL_DISTANCE_M = "follow/heel_distance_m"
     FOLLOW_TURN_ABOUT_ACTIVE = "follow/turn_about_active"
+    FOLLOW_TURN_ACTIVE = "follow/turn_active"
+    FOLLOW_TURN_MODE = "follow/turn_mode"
+    FOLLOW_TURN_DIRECTION = "follow/turn_direction"
     FOLLOW_SPEECH_TEXT = "follow/speech_text"
     FOLLOW_SPEECH_ID = "follow/speech_id"
     FOLLOW_ERROR = "follow/error"
@@ -624,6 +629,24 @@ K9_BLACKBOARD_FIELDS: tuple[BlackboardField, ...] = (
         bool,
         False,
         "True while the turn-about action is in progress.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TURN_ACTIVE,
+        bool,
+        False,
+        "True while any pivot or follow-arc turn maneuver is active.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TURN_MODE,
+        str,
+        "",
+        "Active turn mode: PIVOT, FOLLOW_LEFT_ARC or FOLLOW_RIGHT_ARC.",
+    ),
+    BlackboardField(
+        BlackboardKey.FOLLOW_TURN_DIRECTION,
+        str,
+        "",
+        "Active turn direction: LEFT, RIGHT or ABOUT.",
     ),
     BlackboardField(
         BlackboardKey.FOLLOW_SPEECH_TEXT,

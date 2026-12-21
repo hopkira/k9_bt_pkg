@@ -23,18 +23,24 @@ from k9_interfaces_pkg.action import SpeakText
 
 try:
     from .follow_logic import (
+        ARC_TURN_STATES,
         FOLLOW_ACKNOWLEDGEMENTS,
+        SPIN_TURN_STATES,
         FollowState,
         FollowStateMachine,
+        TURN_STATES,
         heel_pose,
         speech_for_event,
     )
     from .k9_blackboard import BlackboardKey, DialogueState
 except ImportError:  # direct execution from the source directory
     from follow_logic import (
+        ARC_TURN_STATES,
         FOLLOW_ACKNOWLEDGEMENTS,
+        SPIN_TURN_STATES,
         FollowState,
         FollowStateMachine,
+        TURN_STATES,
         heel_pose,
         speech_for_event,
     )
@@ -133,9 +139,9 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 "follow_me.right_offset_m", 0.55
             ).value
         )
-        self.trailing_offset_m = float(
+        self.forward_offset_m = float(
             node.declare_parameter(
-                "follow_me.trailing_offset_m", 0.15
+                "follow_me.forward_offset_m", 0.056
             ).value
         )
         self.spin_timeout_s = float(
@@ -148,6 +154,30 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 "follow_me.spin_server_wait_s", 3.0
             ).value
         )
+        self.turn_arc_timeout_s = float(
+            node.declare_parameter(
+                "follow_me.turn_arc_timeout_s", 10.0
+            ).value
+        )
+        if (
+            not math.isfinite(self.turn_arc_timeout_s)
+            or self.turn_arc_timeout_s <= 0.0
+        ):
+            raise ValueError(
+                "follow_me.turn_arc_timeout_s must be finite and positive"
+            )
+        self.heel_publish_rate_hz = float(
+            node.declare_parameter(
+                "follow_me.heel_publish_rate_hz", 50.0
+            ).value
+        )
+        if (
+            not math.isfinite(self.heel_publish_rate_hz)
+            or self.heel_publish_rate_hz <= 0.0
+        ):
+            raise ValueError(
+                "follow_me.heel_publish_rate_hz must be finite and positive"
+            )
 
         self.machine = FollowStateMachine()
         self.blackboard = self.attach_blackboard_client(
@@ -170,6 +200,9 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
             BlackboardKey.FOLLOW_HEEL_YAW,
             BlackboardKey.FOLLOW_HEEL_DISTANCE_M,
             BlackboardKey.FOLLOW_TURN_ABOUT_ACTIVE,
+            BlackboardKey.FOLLOW_TURN_ACTIVE,
+            BlackboardKey.FOLLOW_TURN_MODE,
+            BlackboardKey.FOLLOW_TURN_DIRECTION,
             BlackboardKey.FOLLOW_SPEECH_TEXT,
             BlackboardKey.FOLLOW_SPEECH_ID,
             BlackboardKey.FOLLOW_ERROR,
@@ -192,6 +225,9 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
         self.turn_active_pub = node.create_publisher(
             Bool, "/k9/follow/turn_about_active", 10
         )
+        self.turn_any_pub = node.create_publisher(
+            Bool, "/k9/follow/turn_active", 10
+        )
 
         self.target_sub = node.create_subscription(
             PoseStamped,
@@ -204,6 +240,25 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
             "/odom",
             self._odom_callback,
             10,
+        )
+        # Commissioning/simulation command input. Production voice intents
+        # still reach the same manager through FOLLOW_COMMAND on the
+        # blackboard; this topic avoids needing STT/TTS in headless sims.
+        self.request_sub = node.create_subscription(
+            String,
+            "/k9/follow/request",
+            self._request_callback,
+            10,
+        )
+        self.turn_status_sub = node.create_subscription(
+            String,
+            "/k9/follow/turn_status",
+            self._turn_status_callback,
+            10,
+        )
+        self.requested_command = ""
+        self._heel_timer = node.create_timer(
+            1.0 / self.heel_publish_rate_hz, self._publish_heel_timer_callback
         )
 
         self.spin_client = ActionClient(node, Spin, "/spin")
@@ -219,13 +274,23 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
         self.robot_pose = None
 
         self._last_state = FollowState.IDLE
+        self._spin_active_state = None
+        self._spin_target_yaw = math.pi
+        self._spin_label = "turn-about"
         self._turn_goal_future = None
         self._turn_goal_handle = None
         self._turn_result_future = None
         self._turn_done = False
         self._turn_failed = False
         self._turn_wait_started = None
+        self._spin_error = ""
         self._turn_error = ""
+        self._arc_active_state = None
+        self._arc_started_at = None
+        self._arc_seen_running = False
+        self._arc_done = False
+        self._arc_failed = False
+        self._turn_status_msg = ""
 
     # ------------------------------------------------------------------
     # ROS callbacks
@@ -266,20 +331,78 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
         if all(math.isfinite(v) for v in (x, y, yaw)):
             self.robot_pose = (x, y, yaw)
 
+    def _request_callback(self, msg: String) -> None:
+        command = str(msg.data).strip().upper()
+        if command:
+            self.requested_command = command
+
+    def _turn_status_callback(self, msg: String) -> None:
+        self._turn_status_msg = str(msg.data).strip().upper()
+
     # ------------------------------------------------------------------
-    # Turn-about action and speech helpers
+    # Turn actions, controller arcs and speech helpers
     # ------------------------------------------------------------------
 
-    def _begin_turn_about(self, now_s: float) -> None:
+    def _reset_spin_runtime(self, *, cancel: bool = False) -> None:
+        if (
+            cancel
+            and self._turn_goal_handle is not None
+            and self._spin_active_state is not None
+        ):
+            cancel_fn = getattr(
+                self._turn_goal_handle, "cancel_goal_async", None
+            )
+            if cancel_fn is not None:
+                try:
+                    cancel_fn()
+                except Exception:
+                    pass
+        self._spin_active_state = None
+        self._turn_goal_future = None
+        self._turn_goal_handle = None
+        self._turn_result_future = None
+        self._turn_done = False
+        self._turn_failed = False
+        self._turn_wait_started = None
+
+    def _reset_arc_runtime(self) -> None:
+        self._arc_active_state = None
+        self._arc_started_at = None
+        self._arc_seen_running = False
+        self._arc_done = False
+        self._arc_failed = False
+
+    def _begin_spin(self, state: str, now_s: float) -> None:
+        self._spin_active_state = state
+        if state == FollowState.TURN_LEFT_PIVOT:
+            self._spin_target_yaw = math.pi / 2.0
+            self._spin_label = "turn-left"
+        elif state == FollowState.TURN_RIGHT_PIVOT:
+            self._spin_target_yaw = -math.pi / 2.0
+            self._spin_label = "turn-right"
+        else:
+            self._spin_target_yaw = math.pi
+            self._spin_label = "turn-about"
         self._turn_goal_future = None
         self._turn_goal_handle = None
         self._turn_result_future = None
         self._turn_done = False
         self._turn_failed = False
         self._turn_wait_started = now_s
+        self._spin_error = ""
         self._turn_error = ""
+        self._reset_arc_runtime()
 
-    def _pump_turn_about(self, now_s: float) -> tuple[bool, bool]:
+    def _begin_arc(self, state: str, now_s: float) -> None:
+        self._arc_active_state = state
+        self._arc_started_at = now_s
+        self._arc_seen_running = False
+        self._arc_done = False
+        self._arc_failed = False
+        self._turn_error = ""
+        self._reset_spin_runtime(cancel=True)
+
+    def _pump_spin(self, now_s: float) -> tuple[bool, bool]:
         if self._turn_done or self._turn_failed:
             return self._turn_done, self._turn_failed
 
@@ -291,18 +414,18 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 status = getattr(wrapped, "status", None)
                 result = getattr(wrapped, "result", None)
                 if result is not None and getattr(result, "error_msg", ""):
-                    self._turn_error = str(result.error_msg)
+                    self._spin_error = str(result.error_msg)
             except Exception as exc:  # rclpy future exception
                 self._turn_failed = True
-                self._turn_error = f"turn-about result failed: {exc}"
+                self._spin_error = f"{self._spin_label} result failed: {exc}"
                 return False, True
             if status == GoalStatus.STATUS_SUCCEEDED:
                 self._turn_done = True
             else:
                 self._turn_failed = True
-                if not self._turn_error:
-                    self._turn_error = (
-                        f"turn-about stopped with status {status}"
+                if not self._spin_error:
+                    self._spin_error = (
+                        f"{self._spin_label} stopped with status {status}"
                     )
             return self._turn_done, self._turn_failed
 
@@ -313,12 +436,12 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 handle = self._turn_goal_future.result()
             except Exception as exc:
                 self._turn_failed = True
-                self._turn_error = f"turn-about goal failed: {exc}"
+                self._spin_error = f"{self._spin_label} goal failed: {exc}"
                 return False, True
             self._turn_goal_future = None
             if handle is None or not handle.accepted:
                 self._turn_failed = True
-                self._turn_error = "turn-about goal rejected"
+                self._spin_error = f"{self._spin_label} goal rejected"
                 return False, True
             self._turn_goal_handle = handle
             self._turn_result_future = handle.get_result_async()
@@ -327,7 +450,7 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
         if self._turn_goal_handle is None:
             if self.spin_client.server_is_ready():
                 goal = Spin.Goal()
-                goal.target_yaw = math.pi
+                goal.target_yaw = float(self._spin_target_yaw)
                 goal.time_allowance.sec = int(self.spin_timeout_s)
                 goal.time_allowance.nanosec = int(
                     (self.spin_timeout_s % 1.0) * 1e9
@@ -340,9 +463,33 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 and now_s - self._turn_wait_started >= self.spin_server_wait_s
             ):
                 self._turn_failed = True
-                self._turn_error = "spin action server unavailable"
+                self._spin_error = (
+                    f"{self._spin_label} spin action server unavailable"
+                )
             return False, False
         return False, False
+
+    def _pump_arc(self, now_s: float) -> tuple[bool, bool]:
+        if self._arc_done or self._arc_failed:
+            return self._arc_done, self._arc_failed
+        expected = f"{self.machine.state}:"
+        if self._turn_status_msg.startswith(expected):
+            status = self._turn_status_msg[len(expected):].strip()
+            if status == "RUNNING":
+                self._arc_seen_running = True
+            elif self._arc_seen_running and status == "DONE":
+                self._arc_done = True
+            elif self._arc_seen_running and status == "FAILED":
+                self._arc_failed = True
+                self._turn_error = "turn arc failed"
+        if (
+            not self._arc_done
+            and self._arc_started_at is not None
+            and now_s - self._arc_started_at >= self.turn_arc_timeout_s
+        ):
+            self._arc_failed = True
+            self._turn_error = "turn arc timed out"
+        return self._arc_done, self._arc_failed
 
     def _request_speech(self, text: str) -> None:
         if not text:
@@ -384,6 +531,38 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
         goal.clear_lower_priority = False
         self.speech_active = True
         self.speech_goal_future = self.speech_client.send_goal_async(goal)
+
+    def _current_heel_goal(self, now_s: float):
+        if self.target_msg is None or self.target_stamp_s is None:
+            return None
+        age_s = max(0.0, now_s - self.target_stamp_s)
+        if age_s > self.machine.target_timeout_s:
+            return None
+        if self.machine.state not in (
+            FollowState.COME_TO_HEEL,
+            FollowState.HEEL_HOLD,
+            FollowState.FOLLOW,
+        ):
+            return None
+        target_x = float(self.target_msg.pose.position.x)
+        target_y = float(self.target_msg.pose.position.y)
+        target_yaw = _yaw_from_quaternion(
+            self.target_msg.pose.orientation
+        )
+        return heel_pose(
+            target_x,
+            target_y,
+            target_yaw,
+            right_offset_m=self.right_offset_m,
+            forward_offset_m=self.forward_offset_m,
+        )
+
+    def _publish_heel_timer_callback(self) -> None:
+        now = self.node.get_clock().now()
+        now_s = now.nanoseconds * 1e-9
+        goal = self._current_heel_goal(now_s)
+        if goal is not None:
+            self._publish_heel_goal(*goal, now.to_msg())
 
     def _publish_heel_goal(self, heel_x: float, heel_y: float, heel_yaw: float,
                            now_msg) -> None:
@@ -431,7 +610,7 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 target_y,
                 target_yaw,
                 right_offset_m=self.right_offset_m,
-                trailing_offset_m=self.trailing_offset_m,
+                forward_offset_m=self.forward_offset_m,
             )
             if self.robot_pose is not None:
                 rx, ry, _ = self.robot_pose
@@ -448,21 +627,26 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
                 "",
                 overwrite=True,
             )
+        if self.requested_command:
+            command = self.requested_command
+            self.requested_command = ""
 
         turn_done = False
         turn_failed = False
-        if self.machine.state == FollowState.TURN_ABOUT:
-            turn_done, turn_failed = self._pump_turn_about(now_s)
-            if turn_failed and not self._turn_error:
-                self._turn_error = "turn-about failed"
-            if self._turn_error and (
-                turn_done or turn_failed
-            ):
-                self.blackboard.set(
-                    BlackboardKey.FOLLOW_ERROR,
-                    self._turn_error,
-                    overwrite=True,
-                )
+        if self.machine.state in SPIN_TURN_STATES:
+            turn_done, turn_failed = self._pump_spin(now_s)
+            if turn_failed and not self._spin_error:
+                self._spin_error = f"{self._spin_label} failed"
+            if turn_failed:
+                self._turn_error = self._spin_error
+        elif self.machine.state in ARC_TURN_STATES:
+            turn_done, turn_failed = self._pump_arc(now_s)
+        if self._turn_error and (turn_done or turn_failed):
+            self.blackboard.set(
+                BlackboardKey.FOLLOW_ERROR,
+                self._turn_error,
+                overwrite=True,
+            )
 
         decision = self.machine.step(
             now_s=now_s,
@@ -471,22 +655,22 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
             target_age_s=age_s,
             target_speed_mps=self.target_speed_mps,
             heel_distance_m=heel_distance_m,
-            turn_about_done=turn_done,
-            turn_about_failed=turn_failed,
+            turn_done=turn_done,
+            turn_failed=turn_failed,
         )
 
-        if (
-            decision.state == FollowState.TURN_ABOUT
-            and self._last_state != FollowState.TURN_ABOUT
+        if decision.state in SPIN_TURN_STATES:
+            if self._spin_active_state != decision.state:
+                self._begin_spin(decision.state, now_s)
+        elif decision.state in ARC_TURN_STATES:
+            if self._arc_active_state != decision.state:
+                self._begin_arc(decision.state, now_s)
+        elif (
+            self._spin_active_state is not None
+            or self._arc_active_state is not None
         ):
-            self._begin_turn_about(now_s)
-        elif decision.state != FollowState.TURN_ABOUT:
-            self._turn_done = False
-            self._turn_failed = False
-            self._turn_goal_future = None
-            self._turn_goal_handle = None
-            self._turn_result_future = None
-            self._turn_wait_started = None
+            self._reset_spin_runtime(cancel=True)
+            self._reset_arc_runtime()
 
         if decision.events:
             event_id = int(
@@ -572,10 +756,28 @@ class FollowMeManager(py_trees.behaviour.Behaviour):
             decision.state == FollowState.TURN_ABOUT,
             overwrite=True,
         )
+        self.blackboard.set(
+            BlackboardKey.FOLLOW_TURN_ACTIVE,
+            decision.state in TURN_STATES,
+            overwrite=True,
+        )
+        self.blackboard.set(
+            BlackboardKey.FOLLOW_TURN_MODE,
+            self.machine.turn_mode or "",
+            overwrite=True,
+        )
+        self.blackboard.set(
+            BlackboardKey.FOLLOW_TURN_DIRECTION,
+            self.machine.turn_direction or "",
+            overwrite=True,
+        )
 
         self.state_pub.publish(String(data=decision.state))
         self.turn_active_pub.publish(
             Bool(data=decision.state == FollowState.TURN_ABOUT)
+        )
+        self.turn_any_pub.publish(
+            Bool(data=decision.state in TURN_STATES)
         )
         if (
             target_fresh
