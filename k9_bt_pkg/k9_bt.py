@@ -72,6 +72,11 @@ from k9_interfaces_pkg.msg import (
     RecognisedFaceArray,
 )
 try:
+    from k9_system_pkg.conversation_context import is_deterministic_query
+except ImportError:  # graceful when running k9_bt_pkg alone
+    def is_deterministic_query(text: str) -> bool:
+        return False
+try:
     # Normal installed-package / ros2 run path.
     from k9_bt_pkg.k9_blackboard import (
         AudioMode,
@@ -1967,6 +1972,16 @@ class RetrieveKnowledgeAndRequestConversation(
 
         self.started_at = time.monotonic()
         self.dispatched = False
+
+        # Deterministic handlers (time/date/maths/weather/calendar/garden/
+        # timers/battery) do not use RAG. Skip the embedding/reranker call so
+        # these answers are not delayed by up to the RAG timeout.
+        if is_deterministic_query(self.query):
+            self._dispatch()
+            self.feedback_message = (
+                "deterministic query; skipping RAG"
+            )
+            return
 
     def _dispatch(
         self,

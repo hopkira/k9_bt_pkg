@@ -15,6 +15,7 @@
   <depend>nav2_msgs</depend>
   <depend>std_msgs</depend>
   <depend>k9_interfaces_pkg</depend>
+  <exec_depend>k9_system_pkg</exec_depend>
   <depend>py_trees</depend>
   <depend>py_trees_ros</depend>
 
