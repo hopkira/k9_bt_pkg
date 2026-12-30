@@ -127,6 +127,15 @@ except ModuleNotFoundError:
         FollowVoiceCommand,
     )
 
+try:
+    from k9_bt_pkg.proactive_behaviours import (
+        ProactiveInitiativeManager,
+    )
+except ModuleNotFoundError:
+    from proactive_behaviours import (
+        ProactiveInitiativeManager,
+    )
+
 # ---------------------------------------------------------------------------
 # Small blackboard helpers
 # ---------------------------------------------------------------------------
@@ -4174,6 +4183,7 @@ def create_tree(node: Node) -> py_trees.behaviour.Behaviour:
             create_chess_manager(node),
             create_expression_manager(node),
             create_follow_manager(node),
+            ProactiveInitiativeManager(node),
         ]
     )
 
