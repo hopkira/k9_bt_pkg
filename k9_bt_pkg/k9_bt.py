@@ -136,6 +136,15 @@ except ModuleNotFoundError:
         ProactiveInitiativeManager,
     )
 
+try:
+    from k9_bt_pkg.shutdown_behaviour import (
+        SystemShutdownDialogue,
+    )
+except ModuleNotFoundError:
+    from shutdown_behaviour import (
+        SystemShutdownDialogue,
+    )
+
 # ---------------------------------------------------------------------------
 # Small blackboard helpers
 # ---------------------------------------------------------------------------
@@ -3940,6 +3949,18 @@ def create_dialogue_manager(
         ]
     )
 
+    shutdown_system = py_trees.composites.Sequence(
+        name="Shutdown System",
+        memory=True,
+    )
+    shutdown_system.add_children(
+        [
+            IsIntent(Intent.SHUTDOWN_SYSTEM),
+            SystemShutdownDialogue(node=node),
+            ClearConversationTurn(),
+        ]
+    )
+
     handle_turn = py_trees.composites.Selector(
         name="Handle Conversation Turn",
         memory=True,
@@ -3947,6 +3968,7 @@ def create_dialogue_manager(
     handle_turn.add_children(
         [
             stop_conversation,
+            shutdown_system,
             chess_resign,
             chess_draw_offer,
             face_enrolment,
